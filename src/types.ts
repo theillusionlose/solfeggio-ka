@@ -32,6 +32,18 @@ export interface MusicStyle {
   color: string;
 }
 
+export interface RealMusicTrack {
+  id: string;
+  titleKa: string;
+  subtitleKa: string;
+  artistKa: string;
+  license: 'CC BY 4.0' | 'Public Domain';
+  tuningLabel: string;
+  audioUrl: string;
+  color: string;
+  frequencies: FrequencyId[];
+}
+
 export interface SolfeggioFrequency {
   id: FrequencyId;
   hz: number;
@@ -121,6 +133,7 @@ export interface SavedMix {
   binauralVolume: number;
   ambients: Record<AmbientId, number>;
   musicStyle?: MusicStyleId;
+  musicTrackId?: string | null;
   musicVolume?: number;
 }
 

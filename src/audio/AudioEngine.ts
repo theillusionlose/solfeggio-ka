@@ -29,6 +29,16 @@ interface AmbientVoice {
   dispose: (immediate?: boolean) => void;
 }
 
+interface MusicTrackVoice {
+  source: AudioBufferSourceNode;
+  gain: GainNode;
+  startedAt: number;
+  startOffset: number;
+  loopStart: number;
+  loopEnd: number;
+  dispose: (fadeSeconds?: number) => void;
+}
+
 const BRAINWAVE_BEAT_HZ: Record<Exclude<BrainwaveId, 'none'>, number> = {
   delta: 2,
   theta: 6,
@@ -48,6 +58,7 @@ const AMBIENT_GAIN_SCALE: Record<AmbientId, number> = {
 
 const SOLFEGGIO_MAX_GAIN = 0.28;
 const BINAURAL_MAX_GAIN = 0.16;
+const MUSIC_TRACK_MAX_GAIN = 0.46;
 const DEFAULT_CARRIER_HZ = 200;
 
 function clamp(value: number, min: number, max: number): number {
@@ -114,6 +125,15 @@ export class SolfeggioAudioEngine {
   private currentMusicStyle: MusicStyleId = 'none';
   private musicVolume = 0.55;
 
+  // Bundled .m4a real music track state (Web Audio API, iOS-Safari-safe)
+  private musicTrackGain: GainNode | null = null;
+  private currentTrackUrl: string | null = null;
+  private currentTrackBuffer: AudioBuffer | null = null;
+  private activeTrackVoice: MusicTrackVoice | null = null;
+  private trackRequestId = 0;
+  private trackAbortController: AbortController | null = null;
+  private trackPauseOffset = 0;
+
   // Cached noise buffers (created lazily per AudioContext)
   private pinkNoiseBuffer: AudioBuffer | null = null;
   private brownNoiseBuffer: AudioBuffer | null = null;
@@ -142,6 +162,13 @@ export class SolfeggioAudioEngine {
 
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.setValueAtTime(0.0001, this.ctx.currentTime);
+
+      this.musicTrackGain = this.ctx.createGain();
+      this.musicTrackGain.gain.setValueAtTime(
+        this.musicVolume * MUSIC_TRACK_MAX_GAIN,
+        this.ctx.currentTime
+      );
+      this.musicTrackGain.connect(this.masterGain);
 
       this.compressor = this.ctx.createDynamicsCompressor();
       this.compressor.threshold.setValueAtTime(-10, this.ctx.currentTime);
@@ -1264,6 +1291,11 @@ export class SolfeggioAudioEngine {
       return;
     }
 
+    // Generative and real .m4a music tracks are mutually exclusive
+    if (this.currentTrackUrl !== null || this.activeTrackVoice !== null) {
+      void this.setMusicTrack(null);
+    }
+
     if (this.playing) {
       const engine = this.ensureMusicEngine();
       if (engine) {
@@ -1280,6 +1312,164 @@ export class SolfeggioAudioEngine {
   public setMusicVolume(vol: number): void {
     this.musicVolume = clamp(vol, 0, 1);
     this.musicEngine?.setVolume(this.musicVolume);
+
+    if (this.ctx && this.musicTrackGain) {
+      const now = this.ctx.currentTime;
+      const target = this.musicVolume * MUSIC_TRACK_MAX_GAIN;
+      this.musicTrackGain.gain.cancelScheduledValues(now);
+      this.musicTrackGain.gain.setTargetAtTime(target, now, 0.05);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 4c. Bundled .m4a Real Music Track Player (Gapless, iOS-Safari-safe)
+  // ---------------------------------------------------------------------------
+
+  public async setMusicTrack(
+    url: string | null,
+    onLoadingChange?: (loading: boolean) => void
+  ): Promise<void> {
+    if (url === null) {
+      this.trackRequestId += 1;
+      if (this.trackAbortController) {
+        this.trackAbortController.abort();
+        this.trackAbortController = null;
+      }
+      if (this.activeTrackVoice) {
+        this.activeTrackVoice.dispose(0.5);
+        this.activeTrackVoice = null;
+      }
+      this.currentTrackBuffer = null;
+      this.currentTrackUrl = null;
+      this.trackPauseOffset = 0;
+      return;
+    }
+
+    // Automatically disable generative music so real track and generative never overlap
+    this.currentMusicStyle = 'none';
+    this.musicEngine?.setStyle('none');
+
+    // Already loaded and playing this exact track -> no-op
+    if (url === this.currentTrackUrl && this.currentTrackBuffer) {
+      if (this.activeTrackVoice) return;
+      if (this.playing) {
+        this.startTrackVoice(this.currentTrackBuffer, this.trackPauseOffset, 0.7);
+      }
+      return;
+    }
+
+    const reqId = ++this.trackRequestId;
+    if (this.trackAbortController) {
+      this.trackAbortController.abort();
+    }
+    const controller = new AbortController();
+    this.trackAbortController = controller;
+
+    this.currentTrackUrl = url;
+    this.trackPauseOffset = 0;
+
+    onLoadingChange?.(true);
+    try {
+      const ctx = this.ensureContext();
+      const response = await fetch(url, { signal: controller.signal });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status} fetching music track: ${url}`);
+      }
+      const arrayBuf = await response.arrayBuffer();
+      if (reqId !== this.trackRequestId) return;
+
+      const decoded = await ctx.decodeAudioData(arrayBuf);
+      if (reqId !== this.trackRequestId) return;
+
+      // Strict 1-buffer RAM limit: replace previous AudioBuffer reference
+      this.currentTrackBuffer = decoded;
+      this.currentTrackUrl = url;
+      this.trackPauseOffset = 0;
+
+      if (this.playing) {
+        this.startTrackVoice(decoded, 0, 0.7);
+      } else if (this.activeTrackVoice) {
+        this.activeTrackVoice.dispose(0.35);
+        this.activeTrackVoice = null;
+      }
+    } catch (err) {
+      const isAbort =
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && err.name === 'AbortError');
+      if (!isAbort) {
+        console.error('[AudioEngine] Failed to load music track:', err);
+      }
+    } finally {
+      if (this.trackAbortController === controller) {
+        this.trackAbortController = null;
+      }
+      onLoadingChange?.(false);
+    }
+  }
+
+  private startTrackVoice(
+    buffer: AudioBuffer,
+    offsetSeconds: number,
+    fadeInSeconds = 0.7
+  ): void {
+    const ctx = this.ensureContext();
+    if (!this.musicTrackGain) return;
+
+    // Crossfade out previous source cleanly
+    if (this.activeTrackVoice) {
+      this.activeTrackVoice.dispose(0.7);
+      this.activeTrackVoice = null;
+    }
+
+    const now = ctx.currentTime;
+    const loopStart = Math.min(0.045, buffer.duration * 0.05);
+    const loopEnd = Math.min(
+      buffer.duration,
+      Math.max(loopStart + 0.1, buffer.duration - 0.045)
+    );
+    const safeOffset =
+      offsetSeconds >= loopStart && offsetSeconds < loopEnd - 0.01
+        ? offsetSeconds
+        : loopStart;
+
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+    source.loopStart = loopStart;
+    source.loopEnd = loopEnd;
+
+    const sourceGain = ctx.createGain();
+    sourceGain.gain.setValueAtTime(0.0001, now);
+    sourceGain.gain.linearRampToValueAtTime(1, now + Math.max(0.02, fadeInSeconds));
+
+    source.connect(sourceGain);
+    sourceGain.connect(this.musicTrackGain);
+    source.start(now, safeOffset);
+
+    let disposed = false;
+    this.activeTrackVoice = {
+      source,
+      gain: sourceGain,
+      startedAt: now,
+      startOffset: safeOffset,
+      loopStart,
+      loopEnd,
+      dispose: (fadeSeconds = 0.7) => {
+        if (disposed) return;
+        disposed = true;
+        const t = ctx.currentTime;
+        const fade = Math.max(0.02, fadeSeconds);
+        sourceGain.gain.cancelScheduledValues(t);
+        sourceGain.gain.setValueAtTime(sourceGain.gain.value, t);
+        sourceGain.gain.linearRampToValueAtTime(0, t + fade);
+
+        window.setTimeout(() => {
+          safeStopNode(source);
+          safeDisconnect(source);
+          safeDisconnect(sourceGain);
+        }, Math.ceil((fade + 0.05) * 1000));
+      },
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -1488,6 +1678,15 @@ export class SolfeggioAudioEngine {
       }
     }
 
+    // Resume or reload bundled .m4a music track if selected
+    if (this.currentTrackUrl) {
+      if (this.currentTrackBuffer && !this.activeTrackVoice) {
+        this.startTrackVoice(this.currentTrackBuffer, this.trackPauseOffset, 0.45);
+      } else if (!this.currentTrackBuffer && !this.trackAbortController) {
+        void this.setMusicTrack(this.currentTrackUrl);
+      }
+    }
+
     this.fadeMasterTo(this.masterVolume, 0.45);
     this.setMediaSessionPlaybackState('playing');
   }
@@ -1499,6 +1698,24 @@ export class SolfeggioAudioEngine {
     this.musicEngine?.pause();
 
     const fadeSec = 0.35;
+
+    // Record loop-window pause offset and stop active track source (keeping buffer in RAM)
+    if (this.activeTrackVoice) {
+      if (this.ctx) {
+        const v = this.activeTrackVoice;
+        const elapsed = Math.max(0, this.ctx.currentTime - v.startedAt);
+        const loopLen = v.loopEnd - v.loopStart;
+        const rawPos = v.startOffset + elapsed;
+        if (loopLen > 0 && rawPos >= v.loopStart) {
+          this.trackPauseOffset = v.loopStart + ((rawPos - v.loopStart) % loopLen);
+        } else {
+          this.trackPauseOffset = Math.min(rawPos, v.loopEnd);
+        }
+      }
+      this.activeTrackVoice.dispose(fadeSec);
+      this.activeTrackVoice = null;
+    }
+
     this.fadeMasterTo(0.0001, fadeSec);
     this.setMediaSessionPlaybackState('paused');
 
@@ -1534,6 +1751,20 @@ export class SolfeggioAudioEngine {
     this.playing = false;
     this.stopNarration();
     this.musicEngine?.pause();
+
+    // Stop active music track, abort any in-flight fetch, and release decoded buffer
+    this.trackRequestId += 1;
+    if (this.trackAbortController) {
+      this.trackAbortController.abort();
+      this.trackAbortController = null;
+    }
+    if (this.activeTrackVoice) {
+      this.activeTrackVoice.dispose(0.25);
+      this.activeTrackVoice = null;
+    }
+    this.currentTrackBuffer = null;
+    this.currentTrackUrl = null;
+    this.trackPauseOffset = 0;
 
     if (this.solfeggioVoice) {
       this.solfeggioVoice.dispose(0.25);

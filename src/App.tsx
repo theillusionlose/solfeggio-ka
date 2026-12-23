@@ -21,14 +21,16 @@ import {
   ChakraItem,
   GuidedSession,
   MusicStyleId,
+  RealMusicTrack,
   SavedMix,
   SessionStats,
   SolfeggioFrequency,
   TimbreMode,
 } from './types';
-import { MUSIC_STYLES, SOLFEGGIO_FREQUENCIES } from './data/solfeggioData';
+import { MUSIC_STYLES, REAL_MUSIC_TRACKS, SOLFEGGIO_FREQUENCIES } from './data/solfeggioData';
 import { audioEngine } from './audio/AudioEngine';
 import { FrequencyVisualizer } from './components/FrequencyVisualizer';
+import { FrequencyPlayerModal } from './components/FrequencyPlayerModal';
 import { TimerModal } from './components/TimerModal';
 import { ChakrasView } from './components/ChakrasView';
 import { MixerView } from './components/MixerView';
@@ -80,12 +82,17 @@ export default function App() {
   const [timbre, setTimbre] = useState<TimbreMode>('cosmic');
   const [frequencyVolume, setFrequencyVolume] = useState(0.65);
 
-  // Binaural, Ambients & Generative Music
+  // Binaural, Ambients & Music (Real .m4a tracks + Generative)
   const [brainwave, setBrainwave] = useState<BrainwaveId>('none');
   const [binauralVolume, setBinauralVolume] = useState(0.4);
   const [ambients, setAmbients] = useState<Record<AmbientId, number>>(INITIAL_AMBIENTS);
-  const [musicStyle, setMusicStyle] = useState<MusicStyleId>('piano');
-  const [musicVolume, setMusicVolume] = useState(0.6);
+  const [musicStyle, setMusicStyle] = useState<MusicStyleId>('none');
+  const [musicTrackId, setMusicTrackId] = useState<string | null>('healing');
+  const [musicVolume, setMusicVolume] = useState(0.65);
+  const [isTrackLoading, setIsTrackLoading] = useState(false);
+
+  // Full-screen player modal
+  const [playerOpen, setPlayerOpen] = useState(false);
 
   // Guided narration state
   const [activeSession, setActiveSession] = useState<GuidedSession | null>(null);
@@ -140,7 +147,8 @@ export default function App() {
       bVol: number,
       amb: Record<AmbientId, number>,
       mStyle: MusicStyleId = musicStyle,
-      mVol: number = musicVolume
+      mVol: number = musicVolume,
+      mTrackId: string | null = musicTrackId
     ) => {
       audioEngine.setTimbre(t);
       audioEngine.setFrequencyVolume(fVol);
@@ -148,12 +156,20 @@ export default function App() {
       audioEngine.setBinauralVolume(bVol);
       audioEngine.setBrainwave(bw, hz ? Math.min(300, Math.max(150, hz / 2)) : 200);
       audioEngine.setMusicVolume(mVol);
-      audioEngine.setMusicStyle(mStyle);
+      if (mTrackId) {
+        const track = REAL_MUSIC_TRACKS.find((tr) => tr.id === mTrackId);
+        if (track) {
+          void audioEngine.setMusicTrack(track.audioUrl, setIsTrackLoading);
+        }
+      } else {
+        void audioEngine.setMusicTrack(null);
+        audioEngine.setMusicStyle(mStyle);
+      }
       (Object.keys(amb) as AmbientId[]).forEach((id) => {
         audioEngine.setAmbientVolume(id, amb[id]);
       });
     },
-    [musicStyle, musicVolume]
+    [musicStyle, musicVolume, musicTrackId]
   );
 
   const bumpSessionStats = useCallback(() => {
@@ -259,9 +275,20 @@ export default function App() {
   ]);
 
   const handleSelectFrequency = useCallback(
-    (freq: SolfeggioFrequency) => {
+    (freq: SolfeggioFrequency, openFullScreen = true) => {
       setSelectedFreq(freq);
       setFrequencyEnabled(true);
+      const matchedTrack =
+        REAL_MUSIC_TRACKS.find((t) => t.frequencies.includes(freq.id)) ?? null;
+      const nextTrackId =
+        musicTrackId !== null || musicStyle === 'none'
+          ? matchedTrack?.id ?? null
+          : null;
+      if (nextTrackId) {
+        setMusicTrackId(nextTrackId);
+        setMusicStyle('none');
+      }
+
       audioEngine.start();
       audioEngine.setMasterVolume(1);
       applyFullEngineState(
@@ -270,7 +297,10 @@ export default function App() {
         frequencyVolume,
         brainwave,
         binauralVolume,
-        ambients
+        ambients,
+        nextTrackId ? 'none' : musicStyle,
+        musicVolume,
+        nextTrackId
       );
       audioEngine.updateMediaSession(
         `${freq.hz} Hz — ${freq.titleKa}`,
@@ -279,8 +309,66 @@ export default function App() {
       );
       if (!isPlaying) bumpSessionStats();
       setIsPlaying(true);
+      if (openFullScreen) setPlayerOpen(true);
     },
-    [timbre, frequencyVolume, brainwave, binauralVolume, ambients, isPlaying, applyFullEngineState, bumpSessionStats]
+    [
+      timbre,
+      frequencyVolume,
+      brainwave,
+      binauralVolume,
+      ambients,
+      musicStyle,
+      musicVolume,
+      musicTrackId,
+      isPlaying,
+      applyFullEngineState,
+      bumpSessionStats,
+    ]
+  );
+
+  const handleSelectRealTrack = useCallback(
+    (track: RealMusicTrack | null) => {
+      if (!track) {
+        setMusicTrackId(null);
+        void audioEngine.setMusicTrack(null);
+        return;
+      }
+      setMusicTrackId(track.id);
+      setMusicStyle('none');
+      if (!isPlaying) {
+        audioEngine.start();
+        audioEngine.setMasterVolume(1);
+        applyFullEngineState(
+          frequencyEnabled ? selectedFreq.hz : null,
+          timbre,
+          frequencyVolume,
+          brainwave,
+          binauralVolume,
+          ambients,
+          'none',
+          musicVolume,
+          track.id
+        );
+        setIsPlaying(true);
+        bumpSessionStats();
+        return;
+      }
+      audioEngine.setMusicVolume(musicVolume);
+      void audioEngine.setMusicTrack(track.audioUrl, setIsTrackLoading);
+    },
+    [
+      isPlaying,
+      frequencyEnabled,
+      selectedFreq,
+      timbre,
+      frequencyVolume,
+      brainwave,
+      binauralVolume,
+      ambients,
+      musicVolume,
+      applyFullEngineState,
+      bumpSessionStats,
+    ]
   );
 
   const handleApplyRecommendedMix = useCallback(
@@ -371,6 +459,9 @@ export default function App() {
 
   const handleMusicStyleChange = (style: MusicStyleId) => {
     setMusicStyle(style);
+    if (style !== 'none') {
+      setMusicTrackId(null);
+    }
     if (style !== 'none' && !isPlaying) {
       audioEngine.start();
       audioEngine.setMasterVolume(1);
@@ -382,7 +473,8 @@ export default function App() {
         binauralVolume,
         ambients,
         style,
-        musicVolume
+        musicVolume,
+        null
       );
       setIsPlaying(true);
       bumpSessionStats();
@@ -401,11 +493,13 @@ export default function App() {
     setAmbients(INITIAL_AMBIENTS);
     setBrainwave('none');
     setMusicStyle('none');
+    setMusicTrackId(null);
     (Object.keys(INITIAL_AMBIENTS) as AmbientId[]).forEach((id) => {
       audioEngine.setAmbientVolume(id, 0);
     });
     audioEngine.setBrainwave('none');
     audioEngine.setMusicStyle('none');
+    void audioEngine.setMusicTrack(null);
     showToast('ფონური ხმები და მუსიკა განულდა');
   };
 
@@ -421,6 +515,7 @@ export default function App() {
       binauralVolume,
       ambients: { ...ambients },
       musicStyle,
+      musicTrackId,
       musicVolume,
     };
     setSavedMixes((prev) => [newMix, ...prev]);
@@ -438,13 +533,15 @@ export default function App() {
       setFrequencyEnabled(false);
     }
     const nextMusicStyle = mix.musicStyle ?? 'none';
-    const nextMusicVol = mix.musicVolume ?? 0.6;
+    const nextMusicTrackId = mix.musicTrackId ?? null;
+    const nextMusicVol = mix.musicVolume ?? 0.65;
     setTimbre(mix.timbre);
     setFrequencyVolume(mix.frequencyVolume);
     setBrainwave(mix.brainwave);
     setBinauralVolume(mix.binauralVolume);
     setAmbients(mix.ambients);
     setMusicStyle(nextMusicStyle);
+    setMusicTrackId(nextMusicTrackId);
     setMusicVolume(nextMusicVol);
 
     audioEngine.start();
@@ -457,7 +554,8 @@ export default function App() {
       mix.binauralVolume,
       mix.ambients,
       nextMusicStyle,
-      nextMusicVol
+      nextMusicVol,
+      nextMusicTrackId
     );
     setIsPlaying(true);
     showToast(`ჩაირთო მიქსი „${mix.nameKa}“`);
@@ -860,13 +958,13 @@ export default function App() {
         )}
       </main>
 
-      {/* Mini Player Bar (shown on other tabs while playing) */}
-      {isPlaying && activeTab !== 'frequencies' && (
+      {/* Mini Player Bar (tapping opens Full-Screen Player) */}
+      {isPlaying && !playerOpen && (
         <div className="fixed bottom-[76px] left-0 right-0 z-30 px-4 pointer-events-none">
           <div className="max-w-2xl mx-auto pointer-events-auto">
             <div className="glass-card-active rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-3">
               <button
-                onClick={() => setActiveTab('frequencies')}
+                onClick={() => setPlayerOpen(true)}
                 className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
               >
                 <span
@@ -1012,6 +1110,45 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Full-Screen Frequency Player */}
+      <FrequencyPlayerModal
+        isOpen={playerOpen}
+        onClose={() => setPlayerOpen(false)}
+        frequency={selectedFreq}
+        isPlaying={isPlaying}
+        timbre={timbre}
+        frequencyVolume={frequencyVolume}
+        frequencyEnabled={frequencyEnabled}
+        brainwave={brainwave}
+        binauralVolume={binauralVolume}
+        ambients={ambients}
+        musicStyle={musicStyle}
+        musicTrackId={musicTrackId}
+        musicVolume={musicVolume}
+        isTrackLoading={isTrackLoading}
+        remainingSeconds={remainingSeconds}
+        onTogglePlay={handleTogglePlay}
+        onTimbreChange={handleTimbreChange}
+        onFrequencyVolumeChange={handleFrequencyVolumeChange}
+        onToggleFrequencyTone={() => {
+          const next = !frequencyEnabled;
+          setFrequencyEnabled(next);
+          audioEngine.setFrequency(next ? selectedFreq.hz : null);
+        }}
+        onSelectRealTrack={handleSelectRealTrack}
+        onSelectMusicStyle={handleMusicStyleChange}
+        onMusicVolumeChange={handleMusicVolumeChange}
+        onAmbientChange={handleAmbientChange}
+        onBrainwaveChange={handleBrainwaveChange}
+        onBinauralVolumeChange={handleBinauralVolumeChange}
+        onApplyRecommendedMix={() => handleApplyRecommendedMix(selectedFreq)}
+        onOpenTimer={() => setTimerOpen(true)}
+        onOpenInfo={() => setInfoFreq(selectedFreq)}
+        onQuickSaveMix={() =>
+          handleSaveMix(`${selectedFreq.hz} Hz • ${selectedFreq.titleKa}`)
+        }
+      />
 
       {/* Sleep Timer Modal */}
       <TimerModal
