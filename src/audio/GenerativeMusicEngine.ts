@@ -1,6 +1,6 @@
 import type { MusicStyleId } from '../types';
 
-const MUSIC_MAX_GAIN = 0.34;
+const MUSIC_MAX_GAIN = 0.82;
 const DEFAULT_ROOT_HZ = 216;
 
 // Pure Just Intonation scale ratios locked to the folded Solfeggio root
@@ -23,6 +23,20 @@ interface TrackedOsc {
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
   return Math.min(max, Math.max(min, value));
+}
+
+function holdParam(param: AudioParam, now: number): void {
+  if (typeof param.cancelAndHoldAtTime === 'function') {
+    param.cancelAndHoldAtTime(now);
+  } else {
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(param.value, now);
+  }
+}
+
+function smoothParam(param: AudioParam, target: number, now: number, tc = 0.06): void {
+  holdParam(param, now);
+  param.setTargetAtTime(target, now, tc);
 }
 
 function safeStop(node: AudioScheduledSourceNode): void {
@@ -122,19 +136,19 @@ export class GenerativeMusicEngine {
     this.styleBus = ctx.createGain();
     this.styleBus.gain.setValueAtTime(1.0, now);
 
-    // Dry path
+    // Dry path (present & intimate)
     this.dryGain = ctx.createGain();
-    this.dryGain.gain.setValueAtTime(0.72, now);
+    this.dryGain.gain.setValueAtTime(0.92, now);
     this.styleBus.connect(this.dryGain);
     this.dryGain.connect(this.musicGain);
 
-    // 3.0s Stereo procedural concert-hall convolution reverb (~55% wet)
+    // 1.4s Stereo procedural warm-room convolution reverb (~24% wet)
     this.reverbSend = ctx.createGain();
-    this.reverbSend.gain.setValueAtTime(0.55, now);
+    this.reverbSend.gain.setValueAtTime(0.24, now);
 
     this.convolver = ctx.createConvolver();
     this.convolver.normalize = true;
-    this.convolver.buffer = this.createConcertHallIR(3.0, 3500);
+    this.convolver.buffer = this.createConcertHallIR(1.4, 3500);
 
     this.reverbLowpass = ctx.createBiquadFilter();
     this.reverbLowpass.type = 'lowpass';
@@ -146,9 +160,9 @@ export class GenerativeMusicEngine {
     this.convolver.connect(this.reverbLowpass);
     this.reverbLowpass.connect(this.musicGain);
 
-    // Subtle stereo ping-pong echo delay (0.42s, 0.28 feedback, 2200 Hz LP, ~20% wet)
+    // Subtle stereo ping-pong echo delay (0.42s, 0.28 feedback, 2200 Hz LP, ~12% wet)
     this.delaySend = ctx.createGain();
-    this.delaySend.gain.setValueAtTime(0.2, now);
+    this.delaySend.gain.setValueAtTime(0.12, now);
 
     this.delayL = ctx.createDelay(1.0);
     this.delayL.delayTime.setValueAtTime(0.42, now);
@@ -179,7 +193,7 @@ export class GenerativeMusicEngine {
     this.delayPanR.pan.setValueAtTime(0.55, now);
 
     this.delayToReverb = ctx.createGain();
-    this.delayToReverb.gain.setValueAtTime(0.45, now);
+    this.delayToReverb.gain.setValueAtTime(0.20, now);
 
     // Ping-pong routing: styleBus -> delaySend -> delayL -> filterL -> panL -> musicGain
     //                                                filterL -> feedbackL -> delayR -> filterR -> panR -> musicGain
@@ -247,8 +261,7 @@ export class GenerativeMusicEngine {
     if (this.playing) {
       const now = this.ctx.currentTime;
       const target = Math.max(0.0001, this.volume * MUSIC_MAX_GAIN);
-      this.musicGain.gain.cancelScheduledValues(now);
-      this.musicGain.gain.setTargetAtTime(target, now, 0.06);
+      smoothParam(this.musicGain.gain, target, now, 0.06);
     }
   }
 
@@ -264,8 +277,7 @@ export class GenerativeMusicEngine {
 
     const now = this.ctx.currentTime;
     const target = Math.max(0.0001, this.volume * MUSIC_MAX_GAIN);
-    this.musicGain.gain.cancelScheduledValues(now);
-    this.musicGain.gain.setValueAtTime(Math.max(0.0001, this.musicGain.gain.value), now);
+    holdParam(this.musicGain.gain, now);
     this.musicGain.gain.linearRampToValueAtTime(target, now + 0.5);
 
     if (this.style !== 'none' && !this.activeController) {
@@ -279,8 +291,7 @@ export class GenerativeMusicEngine {
 
     const now = this.ctx.currentTime;
     const fadeSec = 0.35;
-    this.musicGain.gain.cancelScheduledValues(now);
-    this.musicGain.gain.setValueAtTime(Math.max(0.0001, this.musicGain.gain.value), now);
+    holdParam(this.musicGain.gain, now);
     this.musicGain.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
 
     if (this.pauseCleanupTimer !== null) {
@@ -400,11 +411,14 @@ export class GenerativeMusicEngine {
     }
     const seconds = 3;
     const length = this.ctx.sampleRate * seconds;
+    const fade = Math.min(Math.floor(this.ctx.sampleRate * 0.12), Math.floor(length / 4));
+    const totalLength = length + fade;
     const buffer = this.ctx.createBuffer(1, length, this.ctx.sampleRate);
     const data = buffer.getChannelData(0);
+    const raw = new Float32Array(totalLength);
 
     let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
-    for (let i = 0; i < length; i++) {
+    for (let i = 0; i < totalLength; i++) {
       const white = Math.random() * 2 - 1;
       b0 = 0.99886 * b0 + white * 0.0555179;
       b1 = 0.99332 * b1 + white * 0.0750759;
@@ -412,8 +426,17 @@ export class GenerativeMusicEngine {
       b3 = 0.86650 * b3 + white * 0.3104856;
       b4 = 0.55000 * b4 + white * 0.5329522;
       b5 = -0.7616 * b5 - white * 0.0168980;
-      data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.06;
+      raw[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.06;
       b6 = white * 0.115926;
+    }
+
+    // Equal-power crossfade of extra tail [length .. length + fade) into [0 .. fade)
+    for (let i = 0; i < fade; i++) {
+      const angle = (i / fade) * (Math.PI * 0.5);
+      data[i] = raw[i] * Math.sin(angle) + raw[length + i] * Math.cos(angle);
+    }
+    for (let i = fade; i < length; i++) {
+      data[i] = raw[i];
     }
 
     this.pinkNoiseBuffer = buffer;
@@ -452,8 +475,8 @@ export class GenerativeMusicEngine {
       const decaySec = 4.5;
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(1600, startTime);
-      lp.frequency.exponentialRampToValueAtTime(480, startTime + 2.4);
+      lp.frequency.setValueAtTime(2200, startTime);
+      lp.frequency.exponentialRampToValueAtTime(680, startTime + 2.4);
       lp.Q.setValueAtTime(0.7, startTime);
 
       const env = ctx.createGain();
@@ -523,7 +546,7 @@ export class GenerativeMusicEngine {
 
           if (isSingleLullaby) {
             const ratio = pickRandom(lullabyNotes);
-            triggerPianoNote(this.rootHz * ratio, now, 0.24, randRange(-0.3, 0.3));
+            triggerPianoNote(this.rootHz * ratio, now, 0.42, randRange(-0.3, 0.3));
           } else {
             // Advance gently through chord palette
             chordIdx = (chordIdx + 1 + Math.floor(Math.random() * 2)) % chordVoicings.length;
@@ -531,7 +554,7 @@ export class GenerativeMusicEngine {
             const noteCount = Math.random() < 0.35 ? 2 : voicing.length;
             for (let i = 0; i < noteCount; i++) {
               const stagger = i * randRange(0.03, 0.075);
-              const vel = i === 0 ? 0.25 : 0.19;
+              const vel = i === 0 ? 0.44 : 0.34;
               const pan = -0.28 + i * 0.28 + randRange(-0.08, 0.08);
               triggerPianoNote(this.rootHz * voicing[i], now + stagger, vel, pan);
             }
@@ -553,8 +576,7 @@ export class GenerativeMusicEngine {
 
         const t = ctx.currentTime;
         const fade = Math.max(0.01, fadeSeconds);
-        styleOut.gain.cancelScheduledValues(t);
-        styleOut.gain.setValueAtTime(Math.max(0.0001, styleOut.gain.value), t);
+        holdParam(styleOut.gain, t);
         styleOut.gain.linearRampToValueAtTime(0.0001, t + fade);
 
         window.setTimeout(() => {
@@ -587,8 +609,8 @@ export class GenerativeMusicEngine {
       const decaySec = 2.9;
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(2600, startTime);
-      lp.frequency.exponentialRampToValueAtTime(550, startTime + 1.25);
+      lp.frequency.setValueAtTime(3200, startTime);
+      lp.frequency.exponentialRampToValueAtTime(780, startTime + 1.25);
       lp.Q.setValueAtTime(1.0, startTime);
 
       const env = ctx.createGain();
@@ -660,7 +682,7 @@ export class GenerativeMusicEngine {
             const idx = ascending ? startIdx + i : startIdx + (noteCount - 1 - i);
             const ratio = JI_PENTATONIC[idx];
             const pan = -0.45 + (i / Math.max(1, noteCount - 1)) * 0.9;
-            const vel = 0.24 - i * 0.015;
+            const vel = 0.44 - i * 0.025;
             triggerHarpPluck(this.rootHz * ratio, now + offset, vel, pan);
             offset += randRange(0.22, 0.38);
           }
@@ -681,8 +703,7 @@ export class GenerativeMusicEngine {
 
         const t = ctx.currentTime;
         const fade = Math.max(0.01, fadeSeconds);
-        styleOut.gain.cancelScheduledValues(t);
-        styleOut.gain.setValueAtTime(Math.max(0.0001, styleOut.gain.value), t);
+        holdParam(styleOut.gain, t);
         styleOut.gain.linearRampToValueAtTime(0.0001, t + fade);
 
         window.setTimeout(() => {
@@ -724,7 +745,7 @@ export class GenerativeMusicEngine {
       const decaySec = 2.8;
       const toneLp = ctx.createBiquadFilter();
       toneLp.type = 'lowpass';
-      toneLp.frequency.setValueAtTime(2800, startTime);
+      toneLp.frequency.setValueAtTime(3400, startTime);
       toneLp.Q.setValueAtTime(0.6, startTime);
 
       const pan = ctx.createStereoPanner();
@@ -800,7 +821,7 @@ export class GenerativeMusicEngine {
           const ratioIdx = currentMotif[stepIndex];
           const ratio = JI_PENTATONIC[ratioIdx % JI_PENTATONIC.length];
           const isDing = ratioIdx === 0;
-          const vel = isDing ? 0.3 : randRange(0.2, 0.26);
+          const vel = isDing ? 0.52 : randRange(0.36, 0.46);
           const pan = isDing ? 0 : (ratioIdx % 2 === 0 ? -1 : 1) * randRange(0.15, 0.38);
 
           triggerHandpanStrike(this.rootHz * ratio, ctx.currentTime + 0.02, vel, pan);
@@ -828,8 +849,7 @@ export class GenerativeMusicEngine {
 
         const t = ctx.currentTime;
         const fade = Math.max(0.01, fadeSeconds);
-        styleOut.gain.cancelScheduledValues(t);
-        styleOut.gain.setValueAtTime(Math.max(0.0001, styleOut.gain.value), t);
+        holdParam(styleOut.gain, t);
         styleOut.gain.linearRampToValueAtTime(0.0001, t + fade);
 
         window.setTimeout(() => {
@@ -883,8 +903,8 @@ export class GenerativeMusicEngine {
 
       const noteEnv = ctx.createGain();
       noteEnv.gain.setValueAtTime(0.0001, t);
-      noteEnv.gain.linearRampToValueAtTime(0.28, t + attack);
-      noteEnv.gain.setValueAtTime(0.26, t + totalDur - release);
+      noteEnv.gain.linearRampToValueAtTime(0.48, t + attack);
+      noteEnv.gain.linearRampToValueAtTime(0.44, t + totalDur - release);
       noteEnv.gain.exponentialRampToValueAtTime(0.0001, t + totalDur);
 
       const pan = ctx.createStereoPanner();
@@ -1042,8 +1062,7 @@ export class GenerativeMusicEngine {
 
         const t = ctx.currentTime;
         const fade = Math.max(0.01, fadeSeconds);
-        styleOut.gain.cancelScheduledValues(t);
-        styleOut.gain.setValueAtTime(Math.max(0.0001, styleOut.gain.value), t);
+        holdParam(styleOut.gain, t);
         styleOut.gain.linearRampToValueAtTime(0.0001, t + fade);
 
         window.setTimeout(() => {
@@ -1091,13 +1110,13 @@ export class GenerativeMusicEngine {
 
       const chordGain = ctx.createGain();
       chordGain.gain.setValueAtTime(0.0001, t);
-      chordGain.gain.linearRampToValueAtTime(0.24, t + fadeIn);
-      chordGain.gain.setValueAtTime(0.24, t + fadeIn + holdSeconds);
+      chordGain.gain.linearRampToValueAtTime(0.42, t + fadeIn);
+      chordGain.gain.linearRampToValueAtTime(0.42, t + fadeIn + holdSeconds);
       chordGain.gain.linearRampToValueAtTime(0.0001, t + totalDur);
 
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(750, t);
+      lp.frequency.setValueAtTime(1050, t);
       lp.Q.setValueAtTime(0.65, t);
 
       lp.connect(chordGain);
@@ -1190,8 +1209,7 @@ export class GenerativeMusicEngine {
 
         const t = ctx.currentTime;
         const fade = Math.max(0.01, fadeSeconds);
-        styleOut.gain.cancelScheduledValues(t);
-        styleOut.gain.setValueAtTime(Math.max(0.0001, styleOut.gain.value), t);
+        holdParam(styleOut.gain, t);
         styleOut.gain.linearRampToValueAtTime(0.0001, t + fade);
 
         window.setTimeout(() => {
@@ -1226,11 +1244,11 @@ export class GenerativeMusicEngine {
     // Continuous soft sub-octave drone bed
     const bedLp = ctx.createBiquadFilter();
     bedLp.type = 'lowpass';
-    bedLp.frequency.setValueAtTime(340, now);
+    bedLp.frequency.setValueAtTime(460, now);
     bedLp.Q.setValueAtTime(0.7, now);
 
     const bedGain = ctx.createGain();
-    bedGain.gain.setValueAtTime(0.16, now);
+    bedGain.gain.setValueAtTime(0.28, now);
 
     const subOsc = ctx.createOscillator();
     subOsc.type = 'sine';
@@ -1264,7 +1282,7 @@ export class GenerativeMusicEngine {
 
       const strEnv = ctx.createGain();
       strEnv.gain.setValueAtTime(0.0001, t);
-      strEnv.gain.linearRampToValueAtTime(0.24, t + 0.14);
+      strEnv.gain.linearRampToValueAtTime(0.44, t + 0.14);
       strEnv.gain.exponentialRampToValueAtTime(0.0001, t + decaySec);
 
       const pan = ctx.createStereoPanner();
@@ -1276,7 +1294,7 @@ export class GenerativeMusicEngine {
       // Warm lowpass body + resonant formant bandpass (*jawari* shimmer)
       const bodyLp = ctx.createBiquadFilter();
       bodyLp.type = 'lowpass';
-      bodyLp.frequency.setValueAtTime(1350, t);
+      bodyLp.frequency.setValueAtTime(1800, t);
       bodyLp.Q.setValueAtTime(0.8, t);
 
       const jawariBp = ctx.createBiquadFilter();
@@ -1367,8 +1385,7 @@ export class GenerativeMusicEngine {
 
         const t = ctx.currentTime;
         const fade = Math.max(0.01, fadeSeconds);
-        styleOut.gain.cancelScheduledValues(t);
-        styleOut.gain.setValueAtTime(Math.max(0.0001, styleOut.gain.value), t);
+        holdParam(styleOut.gain, t);
         styleOut.gain.linearRampToValueAtTime(0.0001, t + fade);
 
         window.setTimeout(() => {

@@ -243,8 +243,8 @@ export default function App() {
       audioEngine.pause();
       setIsPlaying(false);
     } else {
-      audioEngine.start();
       audioEngine.setMasterVolume(1);
+      audioEngine.start();
       applyFullEngineState(
         frequencyEnabled ? selectedFreq.hz : null,
         timbre,
@@ -289,8 +289,10 @@ export default function App() {
         setMusicStyle('none');
       }
 
-      audioEngine.start();
       audioEngine.setMasterVolume(1);
+      if (!isPlaying) {
+        audioEngine.start();
+      }
       applyFullEngineState(
         freq.hz,
         timbre,
@@ -336,8 +338,8 @@ export default function App() {
       setMusicTrackId(track.id);
       setMusicStyle('none');
       if (!isPlaying) {
-        audioEngine.start();
         audioEngine.setMasterVolume(1);
+        audioEngine.start();
         applyFullEngineState(
           frequencyEnabled ? selectedFreq.hz : null,
           timbre,
@@ -383,8 +385,10 @@ export default function App() {
       setAmbients(nextAmbients);
       setTimbre('cosmic');
 
-      audioEngine.start();
       audioEngine.setMasterVolume(1);
+      if (!isPlaying) {
+        audioEngine.start();
+      }
       applyFullEngineState(
         freq.hz,
         'cosmic',
@@ -463,8 +467,8 @@ export default function App() {
       setMusicTrackId(null);
     }
     if (style !== 'none' && !isPlaying) {
-      audioEngine.start();
       audioEngine.setMasterVolume(1);
+      audioEngine.start();
       applyFullEngineState(
         frequencyEnabled ? selectedFreq.hz : null,
         timbre,
@@ -544,8 +548,10 @@ export default function App() {
     setMusicTrackId(nextMusicTrackId);
     setMusicVolume(nextMusicVol);
 
-    audioEngine.start();
     audioEngine.setMasterVolume(1);
+    if (!isPlaying) {
+      audioEngine.start();
+    }
     applyFullEngineState(
       mix.frequencyHz,
       mix.timbre,
@@ -755,9 +761,11 @@ export default function App() {
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="text-slate-300 font-medium flex items-center gap-1.5">
                     <Music className="w-3.5 h-3.5 text-violet-300" />
-                    მედიტაციის მუსიკა
+                    {musicTrackId
+                      ? `მუსიკა: ${REAL_MUSIC_TRACKS.find((t) => t.id === musicTrackId)?.titleKa ?? 'აქტიური'}`
+                      : 'მედიტაციის მუსიკა'}
                   </span>
-                  {musicStyle !== 'none' && (
+                  {(musicStyle !== 'none' || musicTrackId !== null) && (
                     <span className="text-violet-300 font-mono">
                       {Math.round(musicVolume * 100)}%
                     </span>
@@ -765,17 +773,44 @@ export default function App() {
                 </div>
                 <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                   <button
-                    onClick={() => handleMusicStyleChange('none')}
+                    onClick={() => {
+                      handleSelectRealTrack(null);
+                      handleMusicStyleChange('none');
+                    }}
                     className={`px-3 py-1.5 rounded-xl text-[11px] font-medium shrink-0 transition cursor-pointer ${
-                      musicStyle === 'none'
+                      musicStyle === 'none' && musicTrackId === null
                         ? 'bg-slate-700/80 border border-slate-400/40 text-white'
                         : 'bg-white/5 border border-white/10 text-slate-400 hover:text-white'
                     }`}
                   >
                     გამორთული
                   </button>
+                  {REAL_MUSIC_TRACKS.filter((t) =>
+                    t.frequencies.includes(selectedFreq.id)
+                  ).map((tr) => {
+                    const active = musicTrackId === tr.id;
+                    return (
+                      <button
+                        key={tr.id}
+                        onClick={() => handleSelectRealTrack(active ? null : tr)}
+                        className={`px-3 py-1.5 rounded-xl text-[11px] font-medium shrink-0 transition cursor-pointer border ${
+                          active ? 'text-white' : 'bg-white/5 border-white/10 text-slate-200'
+                        }`}
+                        style={
+                          active
+                            ? {
+                                backgroundColor: `${tr.color}30`,
+                                borderColor: `${tr.color}99`,
+                              }
+                            : undefined
+                        }
+                      >
+                        ♪ {tr.titleKa}
+                      </button>
+                    );
+                  })}
                   {MUSIC_STYLES.map((ms) => {
-                    const active = musicStyle === ms.id;
+                    const active = musicTrackId === null && musicStyle === ms.id;
                     return (
                       <button
                         key={ms.id}

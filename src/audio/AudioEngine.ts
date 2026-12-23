@@ -56,14 +56,28 @@ const AMBIENT_GAIN_SCALE: Record<AmbientId, number> = {
   cosmic: 0.26,
 };
 
-const SOLFEGGIO_MAX_GAIN = 0.28;
+const SOLFEGGIO_MAX_GAIN = 0.15;
 const BINAURAL_MAX_GAIN = 0.16;
-const MUSIC_TRACK_MAX_GAIN = 0.46;
+const MUSIC_TRACK_MAX_GAIN = 1.0;
 const DEFAULT_CARRIER_HZ = 200;
 
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
   return Math.min(max, Math.max(min, value));
+}
+
+function holdParam(param: AudioParam, now: number): void {
+  if (typeof param.cancelAndHoldAtTime === 'function') {
+    param.cancelAndHoldAtTime(now);
+  } else {
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(param.value, now);
+  }
+}
+
+function smoothParam(param: AudioParam, target: number, now: number, tc = 0.05): void {
+  holdParam(param, now);
+  param.setTargetAtTime(target, now, tc);
 }
 
 function safeStopNode(node: AudioScheduledSourceNode): void {
@@ -158,7 +172,11 @@ export class SolfeggioAudioEngine {
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
 
-      this.ctx = new AudioCtxCtor();
+      try {
+        this.ctx = new AudioCtxCtor({ latencyHint: 'playback' });
+      } catch {
+        this.ctx = new AudioCtxCtor();
+      }
 
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.setValueAtTime(0.0001, this.ctx.currentTime);
@@ -171,11 +189,11 @@ export class SolfeggioAudioEngine {
       this.musicTrackGain.connect(this.masterGain);
 
       this.compressor = this.ctx.createDynamicsCompressor();
-      this.compressor.threshold.setValueAtTime(-10, this.ctx.currentTime);
-      this.compressor.knee.setValueAtTime(14, this.ctx.currentTime);
-      this.compressor.ratio.setValueAtTime(6, this.ctx.currentTime);
-      this.compressor.attack.setValueAtTime(0.005, this.ctx.currentTime);
-      this.compressor.release.setValueAtTime(0.18, this.ctx.currentTime);
+      this.compressor.threshold.setValueAtTime(-3, this.ctx.currentTime);
+      this.compressor.knee.setValueAtTime(6, this.ctx.currentTime);
+      this.compressor.ratio.setValueAtTime(4, this.ctx.currentTime);
+      this.compressor.attack.setValueAtTime(0.025, this.ctx.currentTime);
+      this.compressor.release.setValueAtTime(0.25, this.ctx.currentTime);
 
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = 256;
@@ -223,8 +241,7 @@ export class SolfeggioAudioEngine {
     const safeTarget = clamp(targetGain, 0, 1);
     const dur = Math.max(0.01, durationSeconds);
 
-    this.masterGain.gain.cancelScheduledValues(now);
-    this.masterGain.gain.setValueAtTime(this.masterGain.gain.value, now);
+    holdParam(this.masterGain.gain, now);
     this.masterGain.gain.linearRampToValueAtTime(safeTarget, now + dur);
   }
 
@@ -232,8 +249,7 @@ export class SolfeggioAudioEngine {
     this.masterVolume = clamp(vol, 0, 1);
     if (this.ctx && this.masterGain && this.playing) {
       const now = this.ctx.currentTime;
-      this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setTargetAtTime(this.masterVolume, now, 0.05);
+      smoothParam(this.masterGain.gain, this.masterVolume, now, 0.05);
     }
   }
 
@@ -289,8 +305,7 @@ export class SolfeggioAudioEngine {
     if (this.ctx && this.solfeggioVoice) {
       const now = this.ctx.currentTime;
       const target = this.frequencyVolume * SOLFEGGIO_MAX_GAIN;
-      this.solfeggioVoice.gain.gain.cancelScheduledValues(now);
-      this.solfeggioVoice.gain.gain.setTargetAtTime(target, now, 0.05);
+      smoothParam(this.solfeggioVoice.gain.gain, target, now, 0.05);
     }
   }
 
@@ -472,8 +487,7 @@ export class SolfeggioAudioEngine {
         disposed = true;
         const t = ctx.currentTime;
         const fade = Math.max(0.02, fadeSeconds);
-        voiceGain.gain.cancelScheduledValues(t);
-        voiceGain.gain.setValueAtTime(voiceGain.gain.value, t);
+        holdParam(voiceGain.gain, t);
         voiceGain.gain.linearRampToValueAtTime(0.0001, t + fade);
 
         window.setTimeout(() => {
@@ -528,8 +542,7 @@ export class SolfeggioAudioEngine {
     if (this.ctx && this.binauralVoice) {
       const now = this.ctx.currentTime;
       const target = this.binauralVolume * BINAURAL_MAX_GAIN;
-      this.binauralVoice.gain.gain.cancelScheduledValues(now);
-      this.binauralVoice.gain.gain.setTargetAtTime(target, now, 0.05);
+      smoothParam(this.binauralVoice.gain.gain, target, now, 0.05);
     }
   }
 
@@ -579,8 +592,7 @@ export class SolfeggioAudioEngine {
         disposed = true;
         const t = ctx.currentTime;
         const fade = Math.max(0.02, fadeSeconds);
-        binauralGain.gain.cancelScheduledValues(t);
-        binauralGain.gain.setValueAtTime(binauralGain.gain.value, t);
+        holdParam(binauralGain.gain, t);
         binauralGain.gain.linearRampToValueAtTime(0.0001, t + fade);
 
         window.setTimeout(() => {
@@ -621,8 +633,7 @@ export class SolfeggioAudioEngine {
       }
       if (this.ctx) {
         const now = this.ctx.currentTime;
-        existing.gain.gain.cancelScheduledValues(now);
-        existing.gain.gain.setTargetAtTime(clamped * AMBIENT_GAIN_SCALE[id], now, 0.08);
+        smoothParam(existing.gain.gain, clamped * AMBIENT_GAIN_SCALE[id], now, 0.08);
       }
     } else {
       this.startAmbientVoice(id, clamped);
@@ -687,8 +698,7 @@ export class SolfeggioAudioEngine {
 
     const now = this.ctx.currentTime;
     const fadeSeconds = 0.35;
-    voice.gain.gain.cancelScheduledValues(now);
-    voice.gain.gain.setValueAtTime(voice.gain.gain.value, now);
+    holdParam(voice.gain.gain, now);
     voice.gain.gain.linearRampToValueAtTime(0.0001, now + fadeSeconds);
 
     voice.stopTimer = window.setTimeout(() => {
@@ -706,12 +716,14 @@ export class SolfeggioAudioEngine {
     }
     const seconds = 4;
     const length = ctx.sampleRate * seconds;
+    const fade = Math.min(Math.floor(ctx.sampleRate * 0.12), Math.floor(length / 4));
+    const totalLength = length + fade;
     const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
 
     for (let ch = 0; ch < 2; ch++) {
-      const data = buffer.getChannelData(ch);
+      const raw = new Float32Array(totalLength);
       let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
-      for (let i = 0; i < length; i++) {
+      for (let i = 0; i < totalLength; i++) {
         const white = Math.random() * 2 - 1;
         b0 = 0.99886 * b0 + white * 0.0555179;
         b1 = 0.99332 * b1 + white * 0.0750759;
@@ -719,10 +731,10 @@ export class SolfeggioAudioEngine {
         b3 = 0.86650 * b3 + white * 0.3104856;
         b4 = 0.55000 * b4 + white * 0.5329522;
         b5 = -0.7616 * b5 - white * 0.0168980;
-        data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.055;
+        raw[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.055;
         b6 = white * 0.115926;
       }
-      this.makeSeamlessLoop(data, Math.floor(ctx.sampleRate * 0.12));
+      this.writeSeamlessLoop(raw, buffer.getChannelData(ch), length, fade);
     }
 
     this.pinkNoiseBuffer = buffer;
@@ -735,17 +747,19 @@ export class SolfeggioAudioEngine {
     }
     const seconds = 6;
     const length = ctx.sampleRate * seconds;
+    const fade = Math.min(Math.floor(ctx.sampleRate * 0.2), Math.floor(length / 4));
+    const totalLength = length + fade;
     const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
 
     for (let ch = 0; ch < 2; ch++) {
-      const data = buffer.getChannelData(ch);
+      const raw = new Float32Array(totalLength);
       let lastOut = 0;
-      for (let i = 0; i < length; i++) {
+      for (let i = 0; i < totalLength; i++) {
         const white = Math.random() * 2 - 1;
         lastOut = (lastOut + 0.02 * white) / 1.02;
-        data[i] = lastOut * 2.8;
+        raw[i] = lastOut * 2.8;
       }
-      this.makeSeamlessLoop(data, Math.floor(ctx.sampleRate * 0.2));
+      this.writeSeamlessLoop(raw, buffer.getChannelData(ch), length, fade);
     }
 
     this.brownNoiseBuffer = buffer;
@@ -766,13 +780,20 @@ export class SolfeggioAudioEngine {
     return buffer;
   }
 
-  private makeSeamlessLoop(data: Float32Array, fadeSamples: number): void {
-    const len = data.length;
-    const fade = Math.min(fadeSamples, Math.floor(len / 4));
+  private writeSeamlessLoop(
+    raw: Float32Array,
+    dest: Float32Array,
+    length: number,
+    fade: number
+  ): void {
+    // Equal-power crossfade of extra tail [length .. length + fade) into [0 .. fade)
+    // so sample [length - 1] flows continuously into sample [0] (= raw[length]) with zero seam click.
     for (let i = 0; i < fade; i++) {
-      const t = i / fade;
-      const tailIdx = len - fade + i;
-      data[i] = data[i] * t + data[tailIdx] * (1 - t);
+      const angle = (i / fade) * (Math.PI * 0.5);
+      dest[i] = raw[i] * Math.sin(angle) + raw[length + i] * Math.cos(angle);
+    }
+    for (let i = fade; i < length; i++) {
+      dest[i] = raw[i];
     }
   }
 
@@ -1111,6 +1132,7 @@ export class SolfeggioAudioEngine {
     let index = 0;
     let active = true;
     let nextTimer: number | null = null;
+    const activeOscs = new Set<OscillatorNode>();
 
     const triggerBowlStrike = () => {
       if (!active || ctx.state !== 'running') return;
@@ -1156,12 +1178,16 @@ export class SolfeggioAudioEngine {
         osc.start(t);
         osc.stop(t + decaySec + 0.15);
 
+        activeOscs.add(osc);
         oscs.push(osc);
         gains.push(g);
       }
 
       oscs[0].onended = () => {
-        oscs.forEach(safeDisconnect);
+        oscs.forEach((o) => {
+          activeOscs.delete(o);
+          safeDisconnect(o);
+        });
         gains.forEach(safeDisconnect);
         safeDisconnect(strikeBus);
         safeDisconnect(pan);
@@ -1186,6 +1212,11 @@ export class SolfeggioAudioEngine {
       dispose: () => {
         active = false;
         if (nextTimer !== null) window.clearTimeout(nextTimer);
+        activeOscs.forEach((osc) => {
+          safeStopNode(osc);
+          safeDisconnect(osc);
+        });
+        activeOscs.clear();
         safeDisconnect(outGain);
       },
     };
@@ -1272,6 +1303,7 @@ export class SolfeggioAudioEngine {
   // ---------------------------------------------------------------------------
 
   private ensureMusicEngine(): GenerativeMusicEngine | null {
+    if (this.currentMusicStyle === 'none') return null;
     const ctx = this.ensureContext();
     if (!this.masterGain) return null;
     if (!this.musicEngine) {
@@ -1283,11 +1315,22 @@ export class SolfeggioAudioEngine {
     return this.musicEngine;
   }
 
+  private disposeMusicEngine(fadeMs = 550): void {
+    const engineToDispose = this.musicEngine;
+    if (!engineToDispose) return;
+    this.musicEngine = null;
+
+    engineToDispose.pause();
+    window.setTimeout(() => {
+      engineToDispose.dispose();
+    }, fadeMs);
+  }
+
   public setMusicStyle(style: MusicStyleId): void {
     this.currentMusicStyle = style;
 
     if (style === 'none') {
-      this.musicEngine?.setStyle('none');
+      this.disposeMusicEngine(550);
       return;
     }
 
@@ -1304,8 +1347,8 @@ export class SolfeggioAudioEngine {
         engine.setStyle(style);
         engine.start();
       }
-    } else {
-      this.musicEngine?.setStyle(style);
+    } else if (this.musicEngine) {
+      this.musicEngine.setStyle(style);
     }
   }
 
@@ -1316,8 +1359,7 @@ export class SolfeggioAudioEngine {
     if (this.ctx && this.musicTrackGain) {
       const now = this.ctx.currentTime;
       const target = this.musicVolume * MUSIC_TRACK_MAX_GAIN;
-      this.musicTrackGain.gain.cancelScheduledValues(now);
-      this.musicTrackGain.gain.setTargetAtTime(target, now, 0.05);
+      smoothParam(this.musicTrackGain.gain, target, now, 0.05);
     }
   }
 
@@ -1345,9 +1387,10 @@ export class SolfeggioAudioEngine {
       return;
     }
 
-    // Automatically disable generative music so real track and generative never overlap
+    // Automatically disable generative music so real track and generative never overlap,
+    // and fully tear down ConvolverNode + delay loop for 0% CPU overhead
     this.currentMusicStyle = 'none';
-    this.musicEngine?.setStyle('none');
+    this.disposeMusicEngine(550);
 
     // Already loaded and playing this exact track -> no-op
     if (url === this.currentTrackUrl && this.currentTrackBuffer) {
@@ -1459,8 +1502,7 @@ export class SolfeggioAudioEngine {
         disposed = true;
         const t = ctx.currentTime;
         const fade = Math.max(0.02, fadeSeconds);
-        sourceGain.gain.cancelScheduledValues(t);
-        sourceGain.gain.setValueAtTime(sourceGain.gain.value, t);
+        holdParam(sourceGain.gain, t);
         sourceGain.gain.linearRampToValueAtTime(0, t + fade);
 
         window.setTimeout(() => {
@@ -1660,7 +1702,7 @@ export class SolfeggioAudioEngine {
             window.clearTimeout(existing.stopTimer);
             existing.stopTimer = null;
           }
-          existing.gain.gain.setTargetAtTime(vol * AMBIENT_GAIN_SCALE[id], ctx.currentTime, 0.08);
+          smoothParam(existing.gain.gain, vol * AMBIENT_GAIN_SCALE[id], ctx.currentTime, 0.08);
         } else {
           this.startAmbientVoice(id, vol);
         }
@@ -1736,6 +1778,10 @@ export class SolfeggioAudioEngine {
         this.binauralVoice.dispose(0.02);
         this.binauralVoice = null;
       }
+      if (this.musicEngine) {
+        this.musicEngine.dispose();
+        this.musicEngine = null;
+      }
       Array.from(this.activeAmbients.keys()).forEach((id) => {
         this.stopAmbientVoice(id, true);
       });
@@ -1750,7 +1796,7 @@ export class SolfeggioAudioEngine {
 
     this.playing = false;
     this.stopNarration();
-    this.musicEngine?.pause();
+    this.disposeMusicEngine(400);
 
     // Stop active music track, abort any in-flight fetch, and release decoded buffer
     this.trackRequestId += 1;
