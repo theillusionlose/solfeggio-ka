@@ -1,0 +1,99 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    background-color: #070B19;
+    font-family: 'Noto Sans Georgian', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: none;
+  }
+}
+
+/* Cosmic starfield & soft aurora background */
+.cosmic-bg {
+  background:
+    radial-gradient(ellipse 80% 50% at 20% 0%, rgba(109, 40, 217, 0.24), transparent 65%),
+    radial-gradient(ellipse 70% 45% at 85% 15%, rgba(56, 189, 248, 0.16), transparent 60%),
+    radial-gradient(ellipse 90% 60% at 50% 100%, rgba(79, 70, 229, 0.18), transparent 70%),
+    #070B19;
+}
+
+.glass-card {
+  background: linear-gradient(145deg, rgba(22, 29, 58, 0.72), rgba(13, 18, 38, 0.85));
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(148, 163, 184, 0.13);
+  box-shadow: 0 10px 35px -12px rgba(2, 6, 23, 0.7);
+}
+
+.glass-card-active {
+  background: linear-gradient(145deg, rgba(49, 46, 129, 0.55), rgba(19, 24, 52, 0.9));
+  border: 1px solid rgba(167, 139, 250, 0.45);
+  box-shadow: 0 0 28px -6px rgba(139, 92, 246, 0.45);
+}
+
+/* Custom cosmic range slider */
+input[type='range'].cosmic-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  background: rgba(148, 163, 184, 0.22);
+  outline: none;
+}
+
+input[type='range'].cosmic-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, #c4b5fd, #38bdf8);
+  box-shadow: 0 0 12px rgba(139, 92, 246, 0.7);
+  cursor: pointer;
+  border: 2px solid #0f172a;
+}
+
+@keyframes floatSlow {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-6px); }
+}
+
+@keyframes pulseRing {
+  0% { transform: scale(0.95); opacity: 0.7; }
+  50% { transform: scale(1.06); opacity: 0.25; }
+  100% { transform: scale(0.95); opacity: 0.7; }
+}
+
+.animate-float-slow {
+  animation: floatSlow 5s ease-in-out infinite;
+}
+
+.animate-pulse-ring {
+  animation: pulseRing 4s ease-in-out infinite;
+}
+
+/* Safe area padding for Android/iOS notch & nav bar */
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+
+/* Hide scrollbars nicely */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
