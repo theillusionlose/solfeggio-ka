@@ -4,6 +4,7 @@ import type {
   BreathingExercise,
   ChakraItem,
   GuidedSession,
+  MusicStyle,
   SolfeggioFrequency,
 } from '../types';
 
@@ -539,5 +540,44 @@ export const GUIDED_SESSIONS: GuidedSession[] = [
       'არაფერი გაქვს გასაკეთებელი, არსად გაქვს წასასვლელი. მხოლოდ ეს რბილი შრიალი, თბილი სიბნელე და სრული სიმშვიდე.',
       'დაუშვი, რომ ტალღებმა ნაზად დაგარწიონ და ღრმა, აღმდგენ ძილში წაგიყვანონ. ღამე მშვიდია და შენ სრულ ჰარმონიაში ხარ.',
     ],
+  },
+];
+
+export const MUSIC_STYLES: MusicStyle[] = [
+  {
+    id: 'piano',
+    nameKa: 'ნაზი ფორტეპიანო',
+    subtitleKa: 'რბილი აკორდები და მშვიდი მელოდია',
+    color: '#a78bfa',
+  },
+  {
+    id: 'harp',
+    nameKa: 'ძენ არფა',
+    subtitleKa: 'ჰაეროვანი პენტატონური არპეჯიოები',
+    color: '#38bdf8',
+  },
+  {
+    id: 'handpan',
+    nameKa: 'ჰანდპანი და სიმშვიდე',
+    subtitleKa: 'მედიტაციური რიტმული ჟღერადობა',
+    color: '#34d399',
+  },
+  {
+    id: 'flute',
+    nameKa: 'ბამბუკის ფლეიტა',
+    subtitleKa: 'ნაზი, სუნთქვადი აღმოსავლური ფრაზები',
+    color: '#60a5fa',
+  },
+  {
+    id: 'strings',
+    nameKa: 'სიმებიანი სიმშვიდე',
+    subtitleKa: 'თბილი ვიოლონჩელოს და სიმების ტალღები',
+    color: '#f472b6',
+  },
+  {
+    id: 'tanpura',
+    nameKa: 'ინდური ტანპურა',
+    subtitleKa: 'ღრმა ჰარმონიული დრონი მედიტაციისთვის',
+    color: '#fbbf24',
   },
 ];

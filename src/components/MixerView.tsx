@@ -12,9 +12,10 @@ import {
   Trash2,
   BookmarkPlus,
   RotateCcw,
+  Music,
 } from 'lucide-react';
-import { AMBIENT_SOUNDS, BRAINWAVES } from '../data/solfeggioData';
-import { AmbientId, BrainwaveId, SavedMix, TimbreMode } from '../types';
+import { AMBIENT_SOUNDS, BRAINWAVES, MUSIC_STYLES } from '../data/solfeggioData';
+import { AmbientId, BrainwaveId, MusicStyleId, SavedMix, TimbreMode } from '../types';
 
 interface MixerViewProps {
   frequencyHz: number | null;
@@ -23,12 +24,16 @@ interface MixerViewProps {
   brainwave: BrainwaveId;
   binauralVolume: number;
   ambients: Record<AmbientId, number>;
+  musicStyle: MusicStyleId;
+  musicVolume: number;
   savedMixes: SavedMix[];
   onTimbreChange: (t: TimbreMode) => void;
   onFrequencyVolumeChange: (v: number) => void;
   onBrainwaveChange: (id: BrainwaveId) => void;
   onBinauralVolumeChange: (v: number) => void;
   onAmbientChange: (id: AmbientId, v: number) => void;
+  onMusicStyleChange: (id: MusicStyleId) => void;
+  onMusicVolumeChange: (v: number) => void;
   onSaveMix: (name: string) => void;
   onLoadMix: (mix: SavedMix) => void;
   onDeleteMix: (id: string) => void;
@@ -51,12 +56,16 @@ export const MixerView: React.FC<MixerViewProps> = ({
   brainwave,
   binauralVolume,
   ambients,
+  musicStyle,
+  musicVolume,
   savedMixes,
   onTimbreChange,
   onFrequencyVolumeChange,
   onBrainwaveChange,
   onBinauralVolumeChange,
   onAmbientChange,
+  onMusicStyleChange,
+  onMusicVolumeChange,
   onSaveMix,
   onLoadMix,
   onDeleteMix,
@@ -138,6 +147,80 @@ export const MixerView: React.FC<MixerViewProps> = ({
             </button>
           ))}
         </div>
+      </div>
+
+      {/* Meditation Music Section */}
+      <div className="glass-card rounded-3xl p-4 space-y-3.5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Music className="w-4 h-4 text-violet-300" />
+            <div>
+              <h3 className="text-sm font-semibold text-white">მედიტაციის მუსიკა</h3>
+              <p className="text-[11px] text-slate-400">
+                ავტომატურად ეწყობა არჩეულ სოლფეჯიო სიხშირეს (0 დისონანსი)
+              </p>
+            </div>
+          </div>
+          {musicStyle !== 'none' && (
+            <span className="text-xs font-mono text-violet-300">
+              {Math.round(musicVolume * 100)}%
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          <button
+            onClick={() => onMusicStyleChange('none')}
+            className={`p-2.5 rounded-2xl text-left transition cursor-pointer ${
+              musicStyle === 'none'
+                ? 'bg-slate-700/70 border border-slate-400/40 text-white'
+                : 'bg-white/5 border border-white/10 text-slate-400'
+            }`}
+          >
+            <div className="text-xs font-semibold">გამორთული</div>
+            <div className="text-[10px] opacity-75">მუსიკის გარეშე</div>
+          </button>
+
+          {MUSIC_STYLES.map((ms) => {
+            const active = musicStyle === ms.id;
+            return (
+              <button
+                key={ms.id}
+                onClick={() => onMusicStyleChange(ms.id)}
+                className={`p-2.5 rounded-2xl text-left transition cursor-pointer border ${
+                  active ? 'text-white' : 'bg-white/5 border-white/10 text-slate-300'
+                }`}
+                style={
+                  active
+                    ? {
+                        backgroundColor: `${ms.color}25`,
+                        borderColor: `${ms.color}88`,
+                      }
+                    : undefined
+                }
+              >
+                <div className="text-xs font-semibold truncate">{ms.nameKa}</div>
+                <div className="text-[10px] text-slate-400 mt-0.5 line-clamp-1">
+                  {ms.subtitleKa}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {musicStyle !== 'none' && (
+          <div className="pt-1">
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={musicVolume}
+              onChange={(e) => onMusicVolumeChange(parseFloat(e.target.value))}
+              className="w-full cosmic-slider"
+            />
+          </div>
+        )}
       </div>
 
       {/* Binaural Beats Section */}

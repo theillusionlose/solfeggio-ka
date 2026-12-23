@@ -13,18 +13,20 @@ import {
   Info,
   X,
   Check,
+  Music,
 } from 'lucide-react';
 import {
   AmbientId,
   BrainwaveId,
   ChakraItem,
   GuidedSession,
+  MusicStyleId,
   SavedMix,
   SessionStats,
   SolfeggioFrequency,
   TimbreMode,
 } from './types';
-import { SOLFEGGIO_FREQUENCIES } from './data/solfeggioData';
+import { MUSIC_STYLES, SOLFEGGIO_FREQUENCIES } from './data/solfeggioData';
 import { audioEngine } from './audio/AudioEngine';
 import { FrequencyVisualizer } from './components/FrequencyVisualizer';
 import { TimerModal } from './components/TimerModal';
@@ -78,10 +80,12 @@ export default function App() {
   const [timbre, setTimbre] = useState<TimbreMode>('cosmic');
   const [frequencyVolume, setFrequencyVolume] = useState(0.65);
 
-  // Binaural & Ambients
+  // Binaural, Ambients & Generative Music
   const [brainwave, setBrainwave] = useState<BrainwaveId>('none');
   const [binauralVolume, setBinauralVolume] = useState(0.4);
   const [ambients, setAmbients] = useState<Record<AmbientId, number>>(INITIAL_AMBIENTS);
+  const [musicStyle, setMusicStyle] = useState<MusicStyleId>('piano');
+  const [musicVolume, setMusicVolume] = useState(0.6);
 
   // Guided narration state
   const [activeSession, setActiveSession] = useState<GuidedSession | null>(null);
@@ -134,18 +138,22 @@ export default function App() {
       fVol: number,
       bw: BrainwaveId,
       bVol: number,
-      amb: Record<AmbientId, number>
+      amb: Record<AmbientId, number>,
+      mStyle: MusicStyleId = musicStyle,
+      mVol: number = musicVolume
     ) => {
       audioEngine.setTimbre(t);
       audioEngine.setFrequencyVolume(fVol);
       audioEngine.setFrequency(hz);
       audioEngine.setBinauralVolume(bVol);
       audioEngine.setBrainwave(bw, hz ? Math.min(300, Math.max(150, hz / 2)) : 200);
+      audioEngine.setMusicVolume(mVol);
+      audioEngine.setMusicStyle(mStyle);
       (Object.keys(amb) as AmbientId[]).forEach((id) => {
         audioEngine.setAmbientVolume(id, amb[id]);
       });
     },
-    []
+    [musicStyle, musicVolume]
   );
 
   const bumpSessionStats = useCallback(() => {
@@ -361,14 +369,44 @@ export default function App() {
     audioEngine.setAmbientVolume(id, v);
   };
 
+  const handleMusicStyleChange = (style: MusicStyleId) => {
+    setMusicStyle(style);
+    if (style !== 'none' && !isPlaying) {
+      audioEngine.start();
+      audioEngine.setMasterVolume(1);
+      applyFullEngineState(
+        frequencyEnabled ? selectedFreq.hz : null,
+        timbre,
+        frequencyVolume,
+        brainwave,
+        binauralVolume,
+        ambients,
+        style,
+        musicVolume
+      );
+      setIsPlaying(true);
+      bumpSessionStats();
+      return;
+    }
+    audioEngine.setMusicVolume(musicVolume);
+    audioEngine.setMusicStyle(style);
+  };
+
+  const handleMusicVolumeChange = (v: number) => {
+    setMusicVolume(v);
+    audioEngine.setMusicVolume(v);
+  };
+
   const handleResetAmbients = () => {
     setAmbients(INITIAL_AMBIENTS);
     setBrainwave('none');
+    setMusicStyle('none');
     (Object.keys(INITIAL_AMBIENTS) as AmbientId[]).forEach((id) => {
       audioEngine.setAmbientVolume(id, 0);
     });
     audioEngine.setBrainwave('none');
-    showToast('ფონური ხმები განულდა');
+    audioEngine.setMusicStyle('none');
+    showToast('ფონური ხმები და მუსიკა განულდა');
   };
 
   const handleSaveMix = (nameKa: string) => {
@@ -382,6 +420,8 @@ export default function App() {
       brainwave,
       binauralVolume,
       ambients: { ...ambients },
+      musicStyle,
+      musicVolume,
     };
     setSavedMixes((prev) => [newMix, ...prev]);
     showToast(`მიქსი „${nameKa}“ შენახულია`);
@@ -397,11 +437,15 @@ export default function App() {
     } else {
       setFrequencyEnabled(false);
     }
+    const nextMusicStyle = mix.musicStyle ?? 'none';
+    const nextMusicVol = mix.musicVolume ?? 0.6;
     setTimbre(mix.timbre);
     setFrequencyVolume(mix.frequencyVolume);
     setBrainwave(mix.brainwave);
     setBinauralVolume(mix.binauralVolume);
     setAmbients(mix.ambients);
+    setMusicStyle(nextMusicStyle);
+    setMusicVolume(nextMusicVol);
 
     audioEngine.start();
     audioEngine.setMasterVolume(1);
@@ -411,7 +455,9 @@ export default function App() {
       mix.frequencyVolume,
       mix.brainwave,
       mix.binauralVolume,
-      mix.ambients
+      mix.ambients,
+      nextMusicStyle,
+      nextMusicVol
     );
     setIsPlaying(true);
     showToast(`ჩაირთო მიქსი „${mix.nameKa}“`);
@@ -605,6 +651,55 @@ export default function App() {
                   <span>იდეალური მიქსი</span>
                 </button>
               </div>
+
+              {/* Quick Music Strip */}
+              <div className="mt-4 pt-3.5 border-t border-white/10 space-y-2">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-slate-300 font-medium flex items-center gap-1.5">
+                    <Music className="w-3.5 h-3.5 text-violet-300" />
+                    მედიტაციის მუსიკა
+                  </span>
+                  {musicStyle !== 'none' && (
+                    <span className="text-violet-300 font-mono">
+                      {Math.round(musicVolume * 100)}%
+                    </span>
+                  )}
+                </div>
+                <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                  <button
+                    onClick={() => handleMusicStyleChange('none')}
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-medium shrink-0 transition cursor-pointer ${
+                      musicStyle === 'none'
+                        ? 'bg-slate-700/80 border border-slate-400/40 text-white'
+                        : 'bg-white/5 border border-white/10 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    გამორთული
+                  </button>
+                  {MUSIC_STYLES.map((ms) => {
+                    const active = musicStyle === ms.id;
+                    return (
+                      <button
+                        key={ms.id}
+                        onClick={() => handleMusicStyleChange(ms.id)}
+                        className={`px-3 py-1.5 rounded-xl text-[11px] font-medium shrink-0 transition cursor-pointer border ${
+                          active ? 'text-white' : 'bg-white/5 border-white/10 text-slate-300'
+                        }`}
+                        style={
+                          active
+                            ? {
+                                backgroundColor: `${ms.color}28`,
+                                borderColor: `${ms.color}88`,
+                              }
+                            : undefined
+                        }
+                      >
+                        {ms.nameKa}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             {/* All 10 Solfeggio Frequencies Grid */}
@@ -714,12 +809,16 @@ export default function App() {
             brainwave={brainwave}
             binauralVolume={binauralVolume}
             ambients={ambients}
+            musicStyle={musicStyle}
+            musicVolume={musicVolume}
             savedMixes={savedMixes}
             onTimbreChange={handleTimbreChange}
             onFrequencyVolumeChange={handleFrequencyVolumeChange}
             onBrainwaveChange={handleBrainwaveChange}
             onBinauralVolumeChange={handleBinauralVolumeChange}
             onAmbientChange={handleAmbientChange}
+            onMusicStyleChange={handleMusicStyleChange}
+            onMusicVolumeChange={handleMusicVolumeChange}
             onSaveMix={handleSaveMix}
             onLoadMix={handleLoadMix}
             onDeleteMix={handleDeleteMix}

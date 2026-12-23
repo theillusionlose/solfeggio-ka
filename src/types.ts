@@ -16,6 +16,22 @@ export type BrainwaveId = 'none' | 'delta' | 'theta' | 'alpha' | 'beta' | 'gamma
 
 export type AmbientId = 'rain' | 'ocean' | 'forest' | 'fire' | 'bowls' | 'cosmic';
 
+export type MusicStyleId =
+  | 'none'
+  | 'piano'
+  | 'harp'
+  | 'handpan'
+  | 'flute'
+  | 'strings'
+  | 'tanpura';
+
+export interface MusicStyle {
+  id: Exclude<MusicStyleId, 'none'>;
+  nameKa: string;
+  subtitleKa: string;
+  color: string;
+}
+
 export interface SolfeggioFrequency {
   id: FrequencyId;
   hz: number;
@@ -104,6 +120,8 @@ export interface SavedMix {
   brainwave: BrainwaveId;
   binauralVolume: number;
   ambients: Record<AmbientId, number>;
+  musicStyle?: MusicStyleId;
+  musicVolume?: number;
 }
 
 export interface SessionStats {

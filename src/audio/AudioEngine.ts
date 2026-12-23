@@ -1,7 +1,9 @@
-import type { AmbientId, BrainwaveId, TimbreMode } from '../types';
+import type { AmbientId, BrainwaveId, MusicStyleId, TimbreMode } from '../types';
+import { GenerativeMusicEngine, foldToOctave } from './GenerativeMusicEngine';
 
 interface DisposableGraph {
   gain: GainNode;
+  updateRootHz?: (hz: number | null) => void;
   dispose: (immediate?: boolean) => void;
 }
 
@@ -23,6 +25,7 @@ interface AmbientVoice {
   id: AmbientId;
   gain: GainNode;
   stopTimer: number | null;
+  updateRootHz?: (hz: number | null) => void;
   dispose: (immediate?: boolean) => void;
 }
 
@@ -105,6 +108,11 @@ export class SolfeggioAudioEngine {
     cosmic: 0,
   };
   private activeAmbients: Map<AmbientId, AmbientVoice> = new Map();
+
+  // Generative Just-Intonation music engine state
+  private musicEngine: GenerativeMusicEngine | null = null;
+  private currentMusicStyle: MusicStyleId = 'none';
+  private musicVolume = 0.55;
 
   // Cached noise buffers (created lazily per AudioContext)
   private pinkNoiseBuffer: AudioBuffer | null = null;
@@ -209,6 +217,12 @@ export class SolfeggioAudioEngine {
   public setFrequency(hz: number | null): void {
     const normalizedHz = hz !== null && Number.isFinite(hz) && hz > 0 ? hz : null;
     this.currentFrequencyHz = normalizedHz;
+
+    // Keep generative music and harmonic ambients locked to the active Solfeggio root
+    this.musicEngine?.setRootHz(normalizedHz);
+    this.activeAmbients.forEach((voice) => {
+      voice.updateRootHz?.(normalizedHz);
+    });
 
     if (!this.playing) {
       if (normalizedHz === null && this.solfeggioVoice) {
@@ -624,6 +638,7 @@ export class SolfeggioAudioEngine {
       id,
       gain: graph.gain,
       stopTimer: null,
+      updateRootHz: graph.updateRootHz,
       dispose: graph.dispose,
     });
   }
@@ -1064,7 +1079,8 @@ export class SolfeggioAudioEngine {
     const outGain = ctx.createGain();
     outGain.connect(destination);
 
-    const fundamentals = [216, 256, 324];
+    // Pure Just Intonation intervals locked dynamically to the folded Solfeggio root
+    const ratios = [1, 1.25, 1.5];
     let index = 0;
     let active = true;
     let nextTimer: number | null = null;
@@ -1072,7 +1088,8 @@ export class SolfeggioAudioEngine {
     const triggerBowlStrike = () => {
       if (!active || ctx.state !== 'running') return;
       const t = ctx.currentTime;
-      const baseHz = fundamentals[index % fundamentals.length];
+      const fRoot = foldToOctave(this.currentFrequencyHz ?? 216, 130, 260);
+      const baseHz = fRoot * ratios[index % ratios.length];
       index += 1;
 
       const decaySec = 7.0;
@@ -1167,11 +1184,17 @@ export class SolfeggioAudioEngine {
     lfo.connect(lfoDepth);
     lfoDepth.connect(filter.frequency);
 
-    const oscConfigs: Array<{ type: OscillatorType; freq: number; gain: number }> = [
-      { type: 'sine', freq: 110, gain: 0.48 },
-      { type: 'triangle', freq: 165, gain: 0.22 },
-      { type: 'sine', freq: 220, gain: 0.2 },
-      { type: 'sine', freq: 110.45, gain: 0.18 },
+    const fRoot = foldToOctave(this.currentFrequencyHz ?? 216, 130, 260);
+    const oscConfigs: Array<{
+      type: OscillatorType;
+      ratio: number;
+      detuneHz: number;
+      gain: number;
+    }> = [
+      { type: 'sine', ratio: 0.5, detuneHz: 0, gain: 0.48 },
+      { type: 'triangle', ratio: 0.75, detuneHz: 0, gain: 0.22 },
+      { type: 'sine', ratio: 1.0, detuneHz: 0, gain: 0.2 },
+      { type: 'sine', ratio: 0.5, detuneHz: 0.45, gain: 0.18 },
     ];
 
     const oscs: OscillatorNode[] = [];
@@ -1180,7 +1203,7 @@ export class SolfeggioAudioEngine {
     for (const cfg of oscConfigs) {
       const osc = ctx.createOscillator();
       osc.type = cfg.type;
-      osc.frequency.setValueAtTime(cfg.freq, now);
+      osc.frequency.setValueAtTime(fRoot * cfg.ratio + cfg.detuneHz, now);
 
       const g = ctx.createGain();
       g.gain.setValueAtTime(cfg.gain, now);
@@ -1197,6 +1220,13 @@ export class SolfeggioAudioEngine {
 
     return {
       gain: outGain,
+      updateRootHz: (hz: number | null) => {
+        const t = ctx.currentTime;
+        const nextRoot = foldToOctave(hz ?? 216, 130, 260);
+        oscConfigs.forEach((cfg, idx) => {
+          oscs[idx].frequency.setTargetAtTime(nextRoot * cfg.ratio + cfg.detuneHz, t, 0.25);
+        });
+      },
       dispose: () => {
         safeStopNode(lfo);
         oscs.forEach(safeStopNode);
@@ -1208,6 +1238,48 @@ export class SolfeggioAudioEngine {
         safeDisconnect(outGain);
       },
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 4b. Generative Just-Intonation Meditation Music
+  // ---------------------------------------------------------------------------
+
+  private ensureMusicEngine(): GenerativeMusicEngine | null {
+    const ctx = this.ensureContext();
+    if (!this.masterGain) return null;
+    if (!this.musicEngine) {
+      this.musicEngine = new GenerativeMusicEngine(ctx, this.masterGain);
+      this.musicEngine.setRootHz(this.currentFrequencyHz);
+      this.musicEngine.setVolume(this.musicVolume);
+      this.musicEngine.setStyle(this.currentMusicStyle);
+    }
+    return this.musicEngine;
+  }
+
+  public setMusicStyle(style: MusicStyleId): void {
+    this.currentMusicStyle = style;
+
+    if (style === 'none') {
+      this.musicEngine?.setStyle('none');
+      return;
+    }
+
+    if (this.playing) {
+      const engine = this.ensureMusicEngine();
+      if (engine) {
+        engine.setRootHz(this.currentFrequencyHz);
+        engine.setVolume(this.musicVolume);
+        engine.setStyle(style);
+        engine.start();
+      }
+    } else {
+      this.musicEngine?.setStyle(style);
+    }
+  }
+
+  public setMusicVolume(vol: number): void {
+    this.musicVolume = clamp(vol, 0, 1);
+    this.musicEngine?.setVolume(this.musicVolume);
   }
 
   // ---------------------------------------------------------------------------
@@ -1405,6 +1477,17 @@ export class SolfeggioAudioEngine {
       }
     });
 
+    // Spin up generative music if a style is selected
+    if (this.currentMusicStyle !== 'none') {
+      const engine = this.ensureMusicEngine();
+      if (engine) {
+        engine.setRootHz(this.currentFrequencyHz);
+        engine.setVolume(this.musicVolume);
+        engine.setStyle(this.currentMusicStyle);
+        engine.start();
+      }
+    }
+
     this.fadeMasterTo(this.masterVolume, 0.45);
     this.setMediaSessionPlaybackState('playing');
   }
@@ -1412,6 +1495,8 @@ export class SolfeggioAudioEngine {
   public pause(): void {
     if (!this.playing) return;
     this.playing = false;
+
+    this.musicEngine?.pause();
 
     const fadeSec = 0.35;
     this.fadeMasterTo(0.0001, fadeSec);
@@ -1448,6 +1533,7 @@ export class SolfeggioAudioEngine {
 
     this.playing = false;
     this.stopNarration();
+    this.musicEngine?.pause();
 
     if (this.solfeggioVoice) {
       this.solfeggioVoice.dispose(0.25);
